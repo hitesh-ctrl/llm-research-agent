@@ -1,13 +1,26 @@
 # LLM Research Agent
 
-A multi-step AI research agent that demonstrates real-world caching and cost savings in an agentic workflow, powered by [Prune](https://withprune.com).
+> A multi-step AI research agent that demonstrates real-world **caching and cost savings** in an agentic workflow — powered by [Prune](https://withprune.com).
+
+![Python](https://img.shields.io/badge/python-3.9%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Prune](https://img.shields.io/badge/proxy-Prune-black)
+
+---
 
 ## What it does
 
-1. **Plans** — breaks your topic into 4 focused sub-questions
-2. **Researches** — answers each sub-question via LLM
-3. **Synthesizes** — produces a 3-paragraph report (runs twice to show caching)
-4. **Reports** — prints a Prune savings dashboard: cache hits, tokens saved, cost saved
+Given a research topic, the agent runs a 3-step pipeline:
+
+```
+Topic → [ Plan ] → [ Answer × 4 ] → [ Synthesize ] → Report
+```
+
+Each step makes LLM calls through **Prune**, which caches repeated requests at the proxy layer. The synthesis step runs twice to demonstrate exact-match caching — no code changes needed, Prune handles it transparently.
+
+---
+
+## Demo output
 
 ```
 ──────────────────────────────────────────────────────
@@ -44,41 +57,60 @@ A multi-step AI research agent that demonstrates real-world caching and cost sav
 ══════════════════════════════════════════════════════
 ```
 
+**86% cache hit rate** across 7 LLM calls — without touching the agent logic.
+
+---
+
+## Why this matters
+
+Agents make many LLM calls: planning, sub-tasks, retries, reflection loops. When similar context appears across calls, Prune intercepts the repeat at the proxy layer and returns a signed cached response instantly.
+
+This demo runs the synthesis step twice with identical input to surface the cache hit live. In a real production agent — a ReAct loop, a multi-agent pipeline, a code review bot — cache hits compound across dozens of calls, cutting latency and cost without changing a single line of agent logic.
+
+---
+
 ## Setup
 
+**Prerequisites:** A [Prune account](https://app.withprune.com/signup) with a provider vaulted (this demo uses Google Gemini).
+
 ```bash
-git clone https://github.com/your-username/prune-research-agent
-cd prune-research-agent
-cp .env.example .env
-# Edit .env: set your PRUNE_API_KEY
+git clone https://github.com/hitesh-ctrl/llm-research-agent
+cd llm-research-agent
 pip install -r requirements.txt
+cp .env.example .env
+# Edit .env: set PRUNE_API_KEY
 ```
 
-You need a [Prune account](https://app.withprune.com/signup) with OpenRouter vaulted.
+Your `.env`:
+```
+PRUNE_API_KEY=prune_...
+MODEL=gemini-2.5-flash
+```
+
+---
 
 ## Run
 
 ```bash
-python agent.py "the future of AI agents in software development"
-python agent.py "how transformer attention mechanisms work"
-python agent.py  # uses a default topic
+python3 agent.py "the future of AI agents in software development"
+python3 agent.py "how transformer attention mechanisms work"
+python3 agent.py   # uses a default topic
 ```
 
-## Why this matters
+---
 
-Agents make repeated LLM calls — planning, tool calls, retries, reflection loops. Each call with similar context is a cache opportunity. Prune intercepts those at the proxy layer, so **you get savings without changing your agent logic**.
+## Observations on Prune (built during this demo)
 
-This demo runs the synthesis step twice with identical context to show the cache hit live. In a real agent (ReAct loop, multi-agent pipeline), cache hits compound across dozens of calls.
+| # | Finding |
+|---|---------|
+| 1 | **Dashboard ↔ SDK gap** — Vault page says "No SDK wrapper yet" for several providers, but `prune-sdk` ships fully working clients for Groq, Gemini, Anthropic and more. New users following the dashboard assume they need raw HTTP. |
+| 2 | **Under-development providers aren't visible in onboarding** — Groq, DeepSeek, Mistral etc. are only discoverable by digging into the Vault page. No indication in the guided flow. |
+| 3 | **`last_prune_metadata` is stateful on the client** — concurrent async calls would race on this field. A per-response metadata return would be safer for production agents. |
+| 4 | **Stale model slugs in quickstart** — `gemini-2.0-flash-lite` was already deprecated; OpenRouter `:free` tier removed. Worth a periodic check to keep the quickstart runnable out of the box. |
+| 5 | **Groq proxy returns connection resets** — listed as "under development" but no ETA or fallback suggestion in the error. |
 
-## Observations / Feedback for Prune
-
-Noted while building this:
-
-- **Dashboard vs SDK inconsistency**: the onboarding dashboard shows "No SDK wrapper yet for this provider" for OpenRouter, but `prune-sdk` ships `from prune import OpenRouter`. Confusing for new users.
-- **No streaming support visible in the SDK** — agents often need streaming for UX; worth documenting if supported.
-- **`last_prune_metadata` is stateful on the client** — in concurrent agent scenarios (async, threads) this would race. A per-response metadata return would be safer.
-- **Free model rate limits** — `meta-llama/llama-3.2-3b-instruct:free` hits 429s quickly. The quickstart should recommend a specific free model that's more stable, or document the retry strategy more clearly.
+---
 
 ## Author
 
-Built by Hitesh Venugopalan as a Prune product exploration.
+Built by [Hitesh Venugopalan](https://github.com/hitesh-ctrl) as a Prune product exploration.
