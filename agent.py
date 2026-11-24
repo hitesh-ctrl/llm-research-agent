@@ -1,0 +1,186 @@
+"""
+Research Agent powered by Prune + Gemini
+Demonstrates multi-step agentic calls with live cache/cost tracking.
+"""
+
+import os
+import sys
+import time
+from dotenv import load_dotenv
+
+load_dotenv()
+
+PRUNE_KEY = os.getenv("PRUNE_API_KEY", "").strip()
+MODEL = os.getenv("MODEL", "gemini-2.0-flash-lite")
+
+if not PRUNE_KEY or not PRUNE_KEY.startswith("prune_"):
+    print("ERROR: Set PRUNE_API_KEY=prune_... in your .env file")
+    sys.exit(1)
+
+from prune import Gemini
+from prune.exceptions import PruneProxyError
+
+
+# ── LLM call ──────────────────────────────────────────────────────────────────
+
+_client = None
+
+def get_client():
+    global _client
+    if _client is None:
+        _client = Gemini(prune_api_key=PRUNE_KEY)
+    return _client
+
+
+def _extract_text(data):
+    """Extract text from Gemini response dict."""
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError):
+        # Fallback: Prune may normalize to OpenAI shape
+        try:
+            return data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError):
+            return str(data)
+
+
+def call_llm(system, user, max_tokens=600):
+    client = get_client()
+    # Gemini doesn't have a system role — prepend as first user turn
+    messages = [
+        {"role": "user", "content": f"{system}\n\n{user}"},
+    ]
+    for attempt in range(3):
+        try:
+            data = client.generate_content(
+                model=MODEL,
+                messages=messages,
+                max_tokens=max_tokens,
+            )
+            meta = client.last_prune_metadata or {}
+            return _extract_text(data), meta
+        except PruneProxyError as e:
+            code = getattr(e, "status_code", None)
+            if code in (429, 503) and attempt < 2:
+                time.sleep(2 ** attempt)
+            else:
+                raise
+
+
+# ── Stats helpers ─────────────────────────────────────────────────────────────
+
+def fresh_stats():
+    return {"calls": 0, "hits": 0, "tokens_saved": 0, "cost_saved": 0.0}
+
+
+def update_stats(stats, meta):
+    stats["calls"] += 1
+    if meta.get("cache_hit"):
+        stats["hits"] += 1
+    stats["tokens_saved"] += meta.get("tokens_saved", 0)
+    stats["cost_saved"] += meta.get("cost_saved_usd", 0.0)
+
+
+def cache_badge(meta):
+    if meta.get("cache_hit"):
+        t = meta.get("cache_type", "exact")
+        saved = meta.get("tokens_saved", 0)
+        return f"✅ CACHE HIT ({t}) — {saved} tokens saved"
+    return "⬜ cache miss"
+
+
+# ── Agent steps ───────────────────────────────────────────────────────────────
+
+PLANNER = (
+    "You are a research planner. Given a topic, return exactly 4 focused "
+    "sub-questions as a numbered list (1. ... 2. ... etc.). Nothing else."
+)
+
+RESEARCHER = (
+    "You are a concise research assistant. Answer the question in 2-3 sentences. "
+    "Be factual and direct."
+)
+
+SYNTHESIZER = (
+    "You are a technical writer. Synthesize the Q&A pairs below into a "
+    "clear 3-paragraph research summary. Use plain prose, no bullet points."
+)
+
+
+def plan_questions(topic, stats):
+    print("  📋 Planning sub-questions…")
+    text, meta = call_llm(PLANNER, f"Topic: {topic}")
+    update_stats(stats, meta)
+    print(f"     {cache_badge(meta)}")
+    questions = [
+        ln.strip() for ln in text.splitlines()
+        if ln.strip() and ln.strip()[0].isdigit()
+    ]
+    return questions[:4]
+
+
+def answer_questions(questions, stats):
+    answers = []
+    print("\n  💡 Answering sub-questions…")
+    for i, q in enumerate(questions, 1):
+        label = q[3:].strip() if len(q) > 2 and q[2] in (".", ")") else q
+        print(f"\n  [{i}/{len(questions)}] {label[:70]}")
+        text, meta = call_llm(RESEARCHER, label)
+        update_stats(stats, meta)
+        print(f"     {cache_badge(meta)}")
+        answers.append((label, text))
+        time.sleep(0.3)
+    return answers
+
+
+def synthesize(answers, stats, run_label="run 1"):
+    print(f"\n  📝 Synthesizing report ({run_label})…")
+    qa_block = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in answers)
+    text, meta = call_llm(SYNTHESIZER, qa_block, max_tokens=800)
+    update_stats(stats, meta)
+    print(f"     {cache_badge(meta)}")
+    return text
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+def run(topic):
+    stats = fresh_stats()
+
+    print("\n" + "─" * 54)
+    print("  Research Agent — via Prune")
+    print(f"  Topic : {topic}")
+    print(f"  Model : {MODEL}")
+    print("─" * 54)
+
+    questions = plan_questions(topic, stats)
+    if not questions:
+        print("ERROR: planner returned no questions.")
+        sys.exit(1)
+
+    answers = answer_questions(questions, stats)
+
+    report = synthesize(answers, stats, run_label="run 1 — first synthesis")
+    synthesize(answers, stats, run_label="run 2 — repeat (should cache)")
+
+    print("\n" + "═" * 54)
+    print("  REPORT")
+    print("═" * 54)
+    print(report)
+
+    hit_pct = (stats["hits"] / stats["calls"] * 100) if stats["calls"] else 0
+    print("\n" + "═" * 54)
+    print("  PRUNE SAVINGS DASHBOARD")
+    print("═" * 54)
+    print(f"  Total LLM calls : {stats['calls']}")
+    print(f"  Cache hits      : {stats['hits']}  ({hit_pct:.0f}%)")
+    print(f"  Tokens saved    : {stats['tokens_saved']:,}")
+    print(f"  Cost saved      : ${stats['cost_saved']:.6f}")
+    print("═" * 54 + "\n")
+
+
+if __name__ == "__main__":
+    topic = " ".join(sys.argv[1:]).strip()
+    if not topic:
+        topic = "the impact of LLM caching on production AI agent costs"
+    run(topic)
