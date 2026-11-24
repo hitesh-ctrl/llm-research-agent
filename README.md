@@ -1,6 +1,6 @@
-# Prune Research Agent
+# LLM Research Agent
 
-A multi-step AI research agent that runs through [Prune](https://withprune.com) to demonstrate real-world caching and cost savings in an agentic workflow.
+A multi-step AI research agent that demonstrates real-world caching and cost savings in an agentic workflow, powered by [Prune](https://withprune.com).
 
 ## What it does
 
