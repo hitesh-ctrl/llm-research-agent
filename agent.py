@@ -46,7 +46,6 @@ def _extract_text(data):
 
 def call_llm(system, user, max_tokens=600):
     client = get_client()
-    # Gemini doesn't have a system role — prepend as first user turn
     messages = [
         {"role": "user", "content": f"{system}\n\n{user}"},
     ]
@@ -61,6 +60,22 @@ def call_llm(system, user, max_tokens=600):
             return _extract_text(data), meta
         except PruneProxyError as e:
             code = getattr(e, "status_code", None)
+            msg = str(e).lower()
+
+            if code == 402 or "budget" in msg or "spending" in msg or "cap" in msg:
+                print("\n  ⛔ SPENDING CAP REACHED")
+                print("     Prune blocked this call — the configured budget limit was hit.")
+                print("     This is Prune protecting your wallet in real time.")
+                print("     → Go to Prune dashboard to raise or reset the cap.\n")
+                sys.exit(0)
+
+            if code == 403 and ("model" in msg or "not allowed" in msg or "restricted" in msg):
+                print(f"\n  🚫 MODEL BLOCKED BY PRUNE")
+                print(f"     '{MODEL}' is not in your allowed models list.")
+                print(f"     Prune rejected this before the request even reached the provider.")
+                print(f"     → Update allowed models in Prune dashboard to continue.\n")
+                sys.exit(0)
+
             if code in (429, 503) and attempt < 2:
                 time.sleep(2 ** attempt)
             else:
