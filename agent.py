@@ -4,6 +4,7 @@ Demonstrates multi-step agentic calls with live cache/cost tracking.
 """
 
 import os
+import re
 import sys
 import time
 from dotenv import load_dotenv
@@ -62,11 +63,16 @@ def call_llm(system, user, max_tokens=600):
             code = getattr(e, "status_code", None)
             msg = str(e).lower()
 
-            if code == 402 or "budget" in msg or "spending" in msg or "cap" in msg:
-                print("\n  ⛔ SPENDING CAP REACHED")
-                print("     Prune blocked this call — the configured budget limit was hit.")
-                print("     This is Prune protecting your wallet in real time.")
-                print("     → Go to Prune dashboard to raise or reset the cap.\n")
+            if code == 402:
+                if "free_trial" in msg or "trial" in msg:
+                    print("\n  ⛔ FREE TRIAL ENDED")
+                    print("     Add a payment method in the Prune dashboard to continue.")
+                    print("     → app.withprune.com → Billing\n")
+                else:
+                    print("\n  ⛔ SPENDING CAP REACHED")
+                    print("     Prune blocked this call — the configured budget limit was hit.")
+                    print("     This is Prune protecting your wallet in real time.")
+                    print("     → Go to Prune dashboard to raise or reset the cap.\n")
                 sys.exit(0)
 
             if code == 403 and ("model" in msg or "not allowed" in msg or "restricted" in msg):
@@ -127,10 +133,15 @@ def plan_questions(topic, stats):
     text, meta = call_llm(PLANNER, f"Topic: {topic}")
     update_stats(stats, meta)
     print(f"     {cache_badge(meta)}")
-    questions = [
-        ln.strip() for ln in text.splitlines()
-        if ln.strip() and ln.strip()[0].isdigit()
-    ]
+    questions = []
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        # Match "1. ...", "1) ...", "1 ..." and strip the prefix
+        m = re.match(r"^\d+[\.\)]\s*(.+)", ln)
+        if m and m.group(1).strip():
+            questions.append(m.group(1).strip())
     return questions[:4]
 
 
@@ -148,8 +159,8 @@ def answer_questions(questions, stats):
     return answers
 
 
-def synthesize(answers, stats, run_label="run 1"):
-    print(f"\n  📝 Synthesizing report ({run_label})…")
+def synthesize(answers, stats):
+    print(f"\n  📝 Synthesizing report…")
     qa_block = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in answers)
     text, meta = call_llm(SYNTHESIZER, qa_block, max_tokens=800)
     update_stats(stats, meta)
@@ -175,8 +186,7 @@ def run(topic):
 
     answers = answer_questions(questions, stats)
 
-    report = synthesize(answers, stats, run_label="run 1 — first synthesis")
-    synthesize(answers, stats, run_label="run 2 — repeat (should cache)")
+    report = synthesize(answers, stats)
 
     print("\n" + "═" * 54)
     print("  REPORT")
