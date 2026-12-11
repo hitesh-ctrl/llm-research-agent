@@ -34,15 +34,21 @@ def get_client():
 
 
 def _extract_text(data):
-    """Extract text from Gemini response dict."""
     try:
         return data["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError):
-        # Fallback: Prune may normalize to OpenAI shape
         try:
             return data["choices"][0]["message"]["content"]
         except (KeyError, IndexError):
             return str(data)
+
+
+def _extract_tokens(data):
+    usage = data.get("usageMetadata", {})
+    return (
+        usage.get("promptTokenCount", 0),
+        usage.get("candidatesTokenCount", 0),
+    )
 
 
 def call_llm(system, user, max_tokens=600):
@@ -58,7 +64,8 @@ def call_llm(system, user, max_tokens=600):
                 max_tokens=max_tokens,
             )
             meta = client.last_prune_metadata or {}
-            return _extract_text(data), meta
+            tokens = _extract_tokens(data)
+            return _extract_text(data), meta, tokens
         except PruneProxyError as e:
             code = getattr(e, "status_code", None)
             msg = str(e).lower()
@@ -90,16 +97,26 @@ def call_llm(system, user, max_tokens=600):
 
 # ── Stats helpers ─────────────────────────────────────────────────────────────
 
+# Gemini 2.5 Flash pricing (per 1M tokens)
+_INPUT_COST_PER_M  = 0.075
+_OUTPUT_COST_PER_M = 0.30
+
+
 def fresh_stats():
-    return {"calls": 0, "hits": 0, "tokens_saved": 0, "cost_saved": 0.0}
+    return {"calls": 0, "hits": 0, "tokens_saved": 0, "cost_saved": 0.0,
+            "tokens_in": 0, "tokens_out": 0, "run_cost": 0.0}
 
 
-def update_stats(stats, meta):
+def update_stats(stats, meta, tokens=(0, 0)):
     stats["calls"] += 1
     if meta.get("cache_hit"):
         stats["hits"] += 1
     stats["tokens_saved"] += meta.get("tokens_saved", 0)
     stats["cost_saved"] += meta.get("cost_saved_usd", 0.0)
+    tin, tout = tokens
+    stats["tokens_in"]  += tin
+    stats["tokens_out"] += tout
+    stats["run_cost"] += (tin * _INPUT_COST_PER_M + tout * _OUTPUT_COST_PER_M) / 1_000_000
 
 
 def cache_badge(meta):
@@ -130,8 +147,8 @@ SYNTHESIZER = (
 
 def plan_questions(topic, stats):
     print("  📋 Planning sub-questions…")
-    text, meta = call_llm(PLANNER, f"Topic: {topic}")
-    update_stats(stats, meta)
+    text, meta, tokens = call_llm(PLANNER, f"Topic: {topic}")
+    update_stats(stats, meta, tokens)
     print(f"     {cache_badge(meta)}")
     questions = []
     for ln in text.splitlines():
@@ -151,8 +168,8 @@ def answer_questions(questions, stats):
     for i, q in enumerate(questions, 1):
         label = q[3:].strip() if len(q) > 2 and q[2] in (".", ")") else q
         print(f"\n  [{i}/{len(questions)}] {label[:70]}")
-        text, meta = call_llm(RESEARCHER, label)
-        update_stats(stats, meta)
+        text, meta, tokens = call_llm(RESEARCHER, label)
+        update_stats(stats, meta, tokens)
         print(f"     {cache_badge(meta)}")
         answers.append((label, text))
         time.sleep(0.3)
@@ -162,8 +179,8 @@ def answer_questions(questions, stats):
 def synthesize(answers, stats):
     print(f"\n  📝 Synthesizing report…")
     qa_block = "\n\n".join(f"Q: {q}\nA: {a}" for q, a in answers)
-    text, meta = call_llm(SYNTHESIZER, qa_block, max_tokens=800)
-    update_stats(stats, meta)
+    text, meta, tokens = call_llm(SYNTHESIZER, qa_block, max_tokens=800)
+    update_stats(stats, meta, tokens)
     print(f"     {cache_badge(meta)}")
     return text
 
@@ -198,6 +215,8 @@ def run(topic):
     print("  PRUNE SAVINGS DASHBOARD")
     print("═" * 54)
     print(f"  Total LLM calls : {stats['calls']}")
+    print(f"  Tokens used     : {stats['tokens_in']:,} in / {stats['tokens_out']:,} out")
+    print(f"  Run cost        : ${stats['run_cost']:.6f}  (est.)")
     print(f"  Cache hits      : {stats['hits']}  ({hit_pct:.0f}%)")
     print(f"  Tokens saved    : {stats['tokens_saved']:,}")
     print(f"  Cost saved      : ${stats['cost_saved']:.6f}")
